@@ -1,0 +1,228 @@
+# ============================================================
+# DOCKER COMPOSE - Pasarela AMC Microservicios
+# Sistema de Gestión de Requerimientos
+# Agencia Metropolitana de Control
+# ============================================================
+
+services:
+  # ============================================================
+  # BASE DE DATOS POSTGRESQL
+  # Motor de base de datos principal
+  # Puerto: 5432 (expuesto como 5433)
+  # ============================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: amc-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pasarela_amc          # Nombre de la base de datos
+      POSTGRES_USER: postgres            # Usuario
+      POSTGRES_PASSWORD: 1234            # Contraseña
+      PGDATA: /var/lib/postgresql/data   # Directorio de datos
+    volumes:
+      # Scripts de inicialización de la BD
+      - ./database:/docker-entrypoint-initdb.d
+      # Persistencia de datos
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"                       # Puerto host:container
+    networks:
+      - amc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================
+  # API GATEWAY (NGINX)
+  # Punto de entrada único para todos los servicios
+  # Puerto: 3000
+  # ============================================================
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: amc-api-gateway
+    restart: unless-stopped
+    ports:
+      - "3000:3000"                       # Puerto del gateway
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+      users-service:
+        condition: service_started
+      cases-service:
+        condition: service_started
+      documents-service:
+        condition: service_started
+    networks:
+      - amc-network
+
+  # ============================================================
+  # AUTH SERVICE
+  # Microservicio de Autenticación (Login, Register, JWT)
+  # Puerto interno: 3001
+  # ============================================================
+  auth-service:
+    build:
+      context: ./services/auth-service
+      dockerfile: Dockerfile
+    container_name: amc-auth-service
+    restart: unless-stopped
+    environment:
+      PORT: 3001
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: pasarela_amc
+      DB_USER: postgres
+      DB_PASSWORD: "1234"
+      JWT_SECRET: amc-super-secret-key-change-in-production-2026
+      CORS_ORIGIN: http://localhost:5173,http://localhost:3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - amc-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================================
+  # USERS SERVICE
+  # Microservicio de Usuarios e Instituciones
+  # Puerto interno: 3002
+  # ============================================================
+  users-service:
+    build:
+      context: ./services/users-service
+      dockerfile: Dockerfile
+    container_name: amc-users-service
+    restart: unless-stopped
+    environment:
+      PORT: 3002
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: pasarela_amc
+      DB_USER: postgres
+      DB_PASSWORD: "1234"
+      JWT_SECRET: amc-super-secret-key-change-in-production-2026
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - amc-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================================
+  # CASES SERVICE
+  # Microservicio de Casos y Catalogos
+  # Puerto interno: 3003
+  # ============================================================
+  cases-service:
+    build:
+      context: ./services/cases-service
+      dockerfile: Dockerfile
+    container_name: amc-cases-service
+    restart: unless-stopped
+    environment:
+      PORT: 3003
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: pasarela_amc
+      DB_USER: postgres
+      DB_PASSWORD: "1234"
+      JWT_SECRET: amc-super-secret-key-change-in-production-2026
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - amc-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================================
+  # DOCUMENTS SERVICE
+  # Microservicio de Gestión de Documentos y Archivos
+  # Puerto interno: 3004
+  # ============================================================
+  documents-service:
+    build:
+      context: ./services/documents-service
+      dockerfile: Dockerfile
+    container_name: amc-documents-service
+    restart: unless-stopped
+    environment:
+      PORT: 3004
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: pasarela_amc
+      DB_USER: postgres
+      DB_PASSWORD: "1234"
+      JWT_SECRET: amc-super-secret-key-change-in-production-2026
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      # Persistencia de archivos subidos
+      - uploads_data:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - amc-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================================
+  # FRONTEND (React + Vite)
+  # Interfaz de usuario
+  # Puerto: 5173
+  # ============================================================
+  frontend:
+    image: node:18-alpine
+    container_name: amc-frontend
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:3000/api
+    depends_on:
+      - api-gateway
+    networks:
+      - amc-network
+
+# ============================================================
+# VOLÚMENES PARA PERSISTENCIA DE DATOS
+# ============================================================
+volumes:
+  # Datos de PostgreSQL
+  postgres_data:
+    driver: local
+  # Archivos subidos por usuarios
+  uploads_data:
+    driver: local
+
+# ============================================================
+# RED DE DOCKER
+# Permite comunicación entre servicios
+# ============================================================
+networks:
+  amc-network:
+    driver: bridge
